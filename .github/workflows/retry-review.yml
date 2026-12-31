@@ -1,0 +1,85 @@
+name: Tool rejection verification
+on:
+  push:
+    branches: [retry-ci]
+permissions:
+  contents: read
+env:
+  CI: "true"
+  HUSKY: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  OPENCODE_DISABLE_MODELS_FETCH: "1"
+  OPENCODE_DISABLE_AUTOUPDATE: "1"
+jobs:
+  sdk:
+    name: AI and session tests (${{ matrix.host }})
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 09359e389e4bf49cdf084fcae2ea90616f3fd83b
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "09359e389e4bf49cdf084fcae2ea90616f3fd83b"
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - name: AI tests including provider and retry conformance
+        working-directory: packages/ai
+        run: |
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            export PATH="/usr/bin:$PATH"
+            export ComSpec="$(cygpath -w /usr/bin/bash.exe)"
+          fi
+          bun run test
+      - name: Session retry and history regression
+        working-directory: packages/core
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          bun run script/test.ts test/session-runner.test.ts test/session-error.test.ts test/session-runner-message.test.ts
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 09359e389e4bf49cdf084fcae2ea90616f3fd83b
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - run: bun run lint
+      - run: bun run --cwd packages/ai typecheck:tsc
+      - run: bun run --cwd packages/core typecheck:tsc
+  rust:
+    name: Rust AI (${{ matrix.host }})
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        working-directory: packages/ai-rs
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 09359e389e4bf49cdf084fcae2ea90616f3fd83b
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo test --locked --workspace --no-fail-fast
+      - run: cargo test --locked --workspace --examples --no-fail-fast
+      - run: git diff --exit-code -- ../ai/test/fixtures/recordings
