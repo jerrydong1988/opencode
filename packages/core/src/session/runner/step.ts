@@ -1,5 +1,6 @@
 export * as SessionStep from "./step.js"
 
+import { isDeepStrictEqual } from "node:util"
 import { AI, AIError, type TextRequest, type ToolCallEvent } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
@@ -19,6 +20,8 @@ import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
+export type Dispatched = Pick<ToolCallEvent, "name" | "namespace" | "input">
+
 export type Outcome = Data.TaggedEnum<{
   Completed: { readonly needsContinuation: boolean }
   Reloaded: {}
@@ -26,6 +29,7 @@ export type Outcome = Data.TaggedEnum<{
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
     readonly freshAssistant?: boolean
+    readonly dispatched?: ReadonlyArray<Dispatched>
   }
   RecoverFull: {}
   Compacted: {}
@@ -51,6 +55,7 @@ interface Input {
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
   readonly retryAttempt?: number
+  readonly dispatched?: ReadonlyArray<Dispatched>
   readonly retry: (
     cause: AIError,
     error: SessionError.Error,
@@ -156,6 +161,23 @@ export const make = Effect.gen(function* () {
       Stream.runForEach((event) =>
         Effect.gen(function* () {
           if (publisher.providerFailed()) return
+          // A retry can regenerate a call with a new ID. Its original outcome is already in history.
+          // Stop before publishing another Tool.Called or dispatching any local work.
+          if (
+            event.type === "tool-call" &&
+            !event.providerExecuted &&
+            input.dispatched?.some(
+              (call) =>
+                call.name === event.name &&
+                call.namespace === event.namespace &&
+                isDeepStrictEqual(call.input, event.input),
+            )
+          )
+            return yield* new AIError({
+              reason: new AIError.InvalidRequest({
+                message: `Skipped repeated tool call "${event.name}" during stream recovery. Check the previous result before continuing.`,
+              }),
+            })
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
@@ -424,7 +446,12 @@ export const make = Effect.gen(function* () {
         }
 
         if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)
-          return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
+          return Outcome.Retry({
+            error: llmError,
+            decision: retry,
+            freshAssistant: true,
+            dispatched: toolRuns.map(({ call }) => call),
+          })
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.interactions.length > 0) {

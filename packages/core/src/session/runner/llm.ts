@@ -324,6 +324,9 @@ const layer = Layer.effect(
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
       let recoverContinuation = true
+      // Keep the guard local to this logical step. An ordinary next step or a new prompt may
+      // legitimately use the same tool and arguments again.
+      let dispatched: SessionStep.Dispatched[] | undefined
       let retryAttempt: number | undefined
       let compactedSinceStep = false
       while (true) {
@@ -419,6 +422,7 @@ const layer = Layer.effect(
             ...(stepLimitReached ? { lastStep: true } : {}),
             hasBackgroundWork: (yield* SessionBackground.outstanding(jobs, store, sessionID)).length > 0,
             retryAttempt,
+            dispatched,
             retry: (cause, error, proposed) =>
               retry.decide({
                 cause,
@@ -484,6 +488,23 @@ const layer = Layer.effect(
             return true
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
+            if (!dispatched) {
+              dispatched = []
+              // The interrupted response may itself be the confirmation after a completed tool step.
+              const previous = first.messages.at(-1)
+              if (previous?.type === "assistant") {
+                for (const part of previous.content) {
+                  if (
+                    part.type === "tool" &&
+                    !part.executed &&
+                    (part.state.status === "completed" ||
+                      (part.state.status === "error" && part.time.ran !== undefined))
+                  )
+                    dispatched.push({ name: part.name, input: part.state.input })
+                }
+              }
+            }
+            if (outcome.dispatched) dispatched.push(...outcome.dispatched)
             retryAttempt = outcome.decision.attempt
             yield* retry
               .wait({

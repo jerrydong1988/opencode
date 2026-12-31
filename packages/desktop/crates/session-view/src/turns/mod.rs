@@ -18,6 +18,7 @@
 mod blocks;
 pub(crate) mod heights;
 mod label_settle;
+mod recovery;
 mod labels;
 pub mod codemode;
 mod view;
@@ -449,6 +450,7 @@ pub(crate) fn fold_turn<'a>(
     let live = phase == Phase::Live;
     let execute_block = !flatten_code_mode;
     let commentary = commentary(entries, phase == Phase::Settled);
+    let hidden = recovery::hidden(entries, &commentary, detail);
     let mut acc = GroupAccum::new(scope, detail);
     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
     let (mut ends_on_thought, mut tail_floor) = (false, 0u32);
@@ -500,7 +502,7 @@ pub(crate) fn fold_turn<'a>(
                     let n = texts;
                     texts += 1;
                     // An empty text part shows nothing, live or not: its row arrives with its first words.
-                    if text.is_blank() { continue; }
+                    if text.is_blank() || hidden.contains(&(mi, pi)) { continue; }
                     ends_on_thought = false;
                     let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
                     let placement = text_placement(&commentary, detail, mi, pi);
@@ -644,13 +646,14 @@ pub(crate) fn last_separate_text(
     detail: &Detail,
 ) -> Option<(usize, usize, String)> {
     let comm = commentary(entries, settled);
+    let hidden = recovery::hidden(entries, &comm, detail);
     for (mi, e) in entries.iter().enumerate().rev() {
         let Entry::Step(a) = e else { continue };
         let mut rem = a.parts.iter().filter(|p| matches!(p, Part::Text { .. })).count();
         for (pi, part) in a.parts.iter().enumerate().rev() {
             let Part::Text { text } = part else { continue };
             rem -= 1;
-            if text.is_blank() { continue; }
+            if text.is_blank() || hidden.contains(&(mi, pi)) { continue; }
             let placement = text_placement(&comm, detail, mi, pi);
             if placement == Placement::Separate {
                 return Some((mi, pi, text_key(scope, &a.id, Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct }, placement, rem)));

@@ -8052,6 +8052,132 @@ describe("SessionRunnerLLM", () => {
     })
   }
 
+  for (const id of ["original", "regenerated"]) {
+    scenario(`refuses a replayed local tool during a stream retry with ${id} id`, function* (s) {
+      yield* s.admit("Run this once")
+      yield* s.llm.push(
+        TestLLM.failAfter(
+          streamDisconnected(),
+          StreamEvent.toolCall({ id: "original", name: "echo", input: { text: "once" } }),
+          StreamEvent.textStart({ id: "cut" }),
+          StreamEvent.textDelta({ id: "cut", text: "Saved" }),
+        ),
+        TestLLM.toolCall(id, "echo", { text: "once" }),
+        TestLLM.text("Unexpected continuation", "unexpected"),
+      )
+      const scheduled = yield* subscribeRetries(s)
+      const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      yield* Queue.take(scheduled)
+      yield* TestClock.adjust("2400 millis")
+      const result = yield* Fiber.join(run)
+
+      expect(s.executions).toEqual(["once"])
+      expect(s.requests).toHaveLength(2)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+        role: "tool",
+        content: [{ type: "tool-result", id: "original" }],
+      })
+      const events = yield* recordedEventTypes(sessionID)
+      expect(events.filter((type) => type === "session.tool.called.1")).toHaveLength(1)
+      expect(events.filter((type) => type === "session.retry.scheduled.1")).toHaveLength(1)
+    })
+  }
+
+  scenario("blocks replay of an edit from the preceding step when its confirmation stream drops", function* (s) {
+    yield* s.admit("Confirm once")
+    yield* s.llm.push(
+      TestLLM.toolCall("already-ran", "echo", { text: "saved" }),
+      TestLLM.failAfter(
+        incompleteStream(),
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Confirming" }),
+      ),
+      TestLLM.toolCall("again", "echo", { text: "saved" }),
+      TestLLM.text("Unexpected continuation", "unexpected"),
+    )
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* TestClock.adjust("2400 millis")
+    const result = yield* Fiber.join(run)
+    expect(s.executions).toEqual(["saved"])
+    expect(Exit.isFailure(result)).toBe(true)
+    expect(s.requests).toHaveLength(3)
+  })
+
+  scenario("keeps the original stream and the recovered answer without replaying a settled call", function* (s) {
+    yield* s.admit("Confirm this operation")
+    yield* s.llm.push(
+      TestLLM.toolCall("saved", "echo", { text: "saved" }),
+      TestLLM.failAfter(
+        streamDisconnected(),
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "保存" }),
+      ),
+      TestLLM.text("保存成功", "confirmed"),
+    )
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* TestClock.adjust("2400 millis")
+    yield* Fiber.join(run)
+    expect(s.executions).toEqual(["saved"])
+    expect(s.requests).toHaveLength(3)
+    expect(s.requests[2]?.messages).toEqual(s.requests[1]?.messages)
+    const history = yield* s.context
+    expect(history.slice(-2)).toMatchObject([
+      Expected.assistant({ finish: "error", error: { type: "provider.transport" } }, [Expected.text("保存")]),
+      Expected.assistant({ finish: "stop" }, [Expected.text("保存成功")]),
+    ])
+    yield* replaySessionProjection(sessionID)
+    expect(yield* s.context).toMatchObject(history)
+  })
+
+  scenario("allows fresh arguments on retry and a deliberate repeat in another prompt", function* (s) {
+    yield* s.admit("Run both operations")
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        streamDisconnected(),
+        StreamEvent.toolCall({ id: "step-one", name: "echo", input: { text: "first" } }),
+      ),
+      TestLLM.toolCall("step-two", "echo", { text: "second" }),
+      TestLLM.text("Done", "after-both"),
+    )
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* TestClock.adjust("2400 millis")
+    yield* Fiber.join(run)
+    expect(s.executions).toEqual(["first", "second"])
+
+    yield* s.llm.push(TestLLM.toolCall("new-request", "echo", { text: "first" }), TestLLM.text("Done", "again"))
+    yield* s.runPrompt("Run the first operation again")
+    expect(s.executions).toEqual(["first", "second", "first"])
+  })
+
+  scenario("retains the local replay guard across a second network failure before output", function* (s) {
+    yield* s.admit("Do this once")
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        streamDisconnected(),
+        StreamEvent.toolCall({ id: "once", name: "echo", input: { text: "once" } }),
+      ),
+      Stream.fail(providerUnavailable()),
+      TestLLM.toolCall("new-id", "echo", { text: "once" }),
+      TestLLM.text("Unexpected continuation", "unexpected"),
+    )
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+    for (const delay of RETRY_GAPS_MAX.slice(0, 2)) {
+      yield* Queue.take(scheduled)
+      yield* TestClock.adjust(delay)
+    }
+    expect(Exit.isFailure(yield* Fiber.join(run))).toBe(true)
+    expect(s.requests).toHaveLength(3)
+    expect(s.executions).toEqual(["once"])
+  })
+
   scenario("retries an incomplete stream from a settled local tool", function* (s) {
     yield* s.admit("Continue after tool")
     yield* s.llm.push(
