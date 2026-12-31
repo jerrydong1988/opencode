@@ -1,0 +1,123 @@
+name: Stream recovery verification
+on:
+  push:
+    branches: [recovery-lab]
+permissions:
+  contents: read
+env:
+  CI: "true"
+  HUSKY: "0"
+  OPENCODE_VERSION: 2.7.0-stream.a601968954
+  OPENCODE_CHANNEL: retry
+  OPENCODE_RUNE_VERSION: 2.7.0-stream.a601968954
+  OPENCODE_RUNE_BUILD_CHANNEL: local
+  OPENCODE_RUNE_EMBED_PLUGINS: "1"
+  OPENCODE_RUNE_TRACK_GIT_HEAD: "1"
+  OPENCODE_RUNE_WINDOW_TITLE: OpenCode Recovery Lab
+  OPENCODE_RUNE_BUNDLE_ID: org.opencode.stream-recovery
+  CARGO_INCREMENTAL: "0"
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: a60196895436140f7e6c2c05b39116b228650ec3
+          persist-credentials: false
+      - name: Verify source and compile the native desktop with embedded plugins
+        shell: pwsh
+        working-directory: packages/desktop
+        run: |
+          if ((git rev-parse HEAD) -ne 'a60196895436140f7e6c2c05b39116b228650ec3') { throw 'source changed' }
+          rustup toolchain install
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          cargo build --locked --profile dev-fast -p opencode-desktop --bin opencode-desktop --no-default-features --features knobs,embed-plugins,office
+          if ($LASTEXITCODE) { throw 'build failed' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/desktop" | Out-Null
+          Copy-Item -LiteralPath target/dev-fast/opencode-desktop.exe -Destination "$env:RUNNER_TEMP/desktop/opencode-desktop.exe"
+          Get-FileHash "$env:RUNNER_TEMP/desktop/opencode-desktop.exe" | Format-List Hash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retry-lab-desktop
+          path: ${{ runner.temp }}/desktop/opencode-desktop.exe
+          retention-days: 1
+          if-no-files-found: error
+  cli:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: a60196895436140f7e6c2c05b39116b228650ec3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - name: Build a standalone local inference sidecar
+        working-directory: packages/cli
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'a60196895436140f7e6c2c05b39116b228650ec3') { throw 'source changed' }
+          bun run script/build.ts --single --skip-web-ui --skip-install
+          if ($LASTEXITCODE) { throw 'CLI build failed' }
+          $cli = @(Get-ChildItem -LiteralPath dist -Recurse -File -Filter opencode.exe)
+          if ($cli.Count -ne 1) { throw 'No unique sidecar' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/cli" | Out-Null
+          Copy-Item -LiteralPath $cli[0].FullName -Destination "$env:RUNNER_TEMP/cli/opencode-cli-dev.exe"
+          Get-FileHash "$env:RUNNER_TEMP/cli/opencode-cli-dev.exe" | Format-List Hash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retry-lab-cli
+          path: ${{ runner.temp }}/cli/opencode-cli-dev.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  sdk:
+    name: AI and session tests (${{ matrix.host }})
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: a60196895436140f7e6c2c05b39116b228650ec3
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "a60196895436140f7e6c2c05b39116b228650ec3"
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - name: AI tests including provider and retry conformance
+        working-directory: packages/ai
+        run: |
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            export PATH="/usr/bin:$PATH"
+            export ComSpec="$(cygpath -w /usr/bin/bash.exe)"
+          fi
+          bun run test
+      - name: Session retry and history regression
+        working-directory: packages/core
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          bun run script/test.ts test/session-runner.test.ts test/session-error.test.ts test/session-runner-message.test.ts
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: a60196895436140f7e6c2c05b39116b228650ec3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - run: bun run lint
+      - run: bun run --cwd packages/ai typecheck:tsc
+      - run: bun run --cwd packages/core typecheck:tsc
