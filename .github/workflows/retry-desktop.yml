@@ -1,0 +1,74 @@
+name: Isolated Windows desktop
+on:
+  push:
+    branches: [retry-desktop]
+permissions:
+  contents: read
+env:
+  CI: "true"
+  HUSKY: "0"
+  OPENCODE_VERSION: 2.7.0-retry.09359e389e
+  OPENCODE_CHANNEL: retry
+  OPENCODE_RUNE_VERSION: 2.7.0-retry.09359e389e
+  OPENCODE_RUNE_BUILD_CHANNEL: local
+  OPENCODE_RUNE_EMBED_PLUGINS: "1"
+  OPENCODE_RUNE_TRACK_GIT_HEAD: "1"
+  OPENCODE_RUNE_WINDOW_TITLE: OpenCode Retry Lab
+  OPENCODE_RUNE_BUNDLE_ID: org.opencode.retry-lab
+  CARGO_INCREMENTAL: "0"
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 09359e389e4bf49cdf084fcae2ea90616f3fd83b
+          persist-credentials: false
+      - name: Verify source and compile the native desktop with embedded plugins
+        shell: pwsh
+        working-directory: packages/desktop
+        run: |
+          if ((git rev-parse HEAD) -ne '09359e389e4bf49cdf084fcae2ea90616f3fd83b') { throw 'source changed' }
+          rustup toolchain install
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          cargo build --locked --profile dev-fast -p opencode-desktop --bin opencode-desktop --no-default-features --features knobs,embed-plugins
+          if ($LASTEXITCODE) { throw 'build failed' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/desktop" | Out-Null
+          Copy-Item -LiteralPath target/dev-fast/opencode-desktop.exe -Destination "$env:RUNNER_TEMP/desktop/opencode-desktop.exe"
+          Get-FileHash "$env:RUNNER_TEMP/desktop/opencode-desktop.exe" | Format-List Hash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retry-lab-desktop
+          path: ${{ runner.temp }}/desktop/opencode-desktop.exe
+          retention-days: 1
+          if-no-files-found: error
+  cli:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 09359e389e4bf49cdf084fcae2ea90616f3fd83b
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - name: Build a standalone local inference sidecar
+        working-directory: packages/cli
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '09359e389e4bf49cdf084fcae2ea90616f3fd83b') { throw 'source changed' }
+          bun run script/build.ts --single --skip-web-ui --skip-install
+          if ($LASTEXITCODE) { throw 'CLI build failed' }
+          $cli = @(Get-ChildItem -LiteralPath dist -Recurse -File -Filter opencode.exe)
+          if ($cli.Count -ne 1) { throw 'No unique sidecar' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/cli" | Out-Null
+          Copy-Item -LiteralPath $cli[0].FullName -Destination "$env:RUNNER_TEMP/cli/opencode-cli-dev.exe"
+          Get-FileHash "$env:RUNNER_TEMP/cli/opencode-cli-dev.exe" | Format-List Hash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retry-lab-cli
+          path: ${{ runner.temp }}/cli/opencode-cli-dev.exe
+          retention-days: 1
+          if-no-files-found: error
