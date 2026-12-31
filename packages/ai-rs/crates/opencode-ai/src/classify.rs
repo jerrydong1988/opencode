@@ -755,7 +755,10 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
         .map(std::time::Duration::from_millis);
 
     let media_status = matches!(input.status, None | Some(400) | Some(413) | Some(422));
-    let reason = if media_status
+    // A rejected tool call cannot succeed by replaying the same request, even on a 502.
+    let reason = if code.as_deref() == Some("invalid_tool_call") {
+        AiErrorReason::InvalidRequest { parameter: None }
+    } else if media_status
         && !has_code("throttlingexception")
         && (any_in(MEDIA_LIMIT_CODES) || is_media_limit(&text))
     {

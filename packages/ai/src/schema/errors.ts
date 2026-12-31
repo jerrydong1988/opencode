@@ -114,6 +114,7 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>("AI.Error
   parameter: Schema.optional(Schema.String),
 }) {
   get isRetryable(): boolean {
+    if (this.code === "invalid_tool_call") return false
     return retryHint(this.http) ?? false
   }
 }

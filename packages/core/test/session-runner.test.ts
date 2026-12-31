@@ -7827,6 +7827,38 @@ describe("SessionRunnerLLM", () => {
     expect(yield* syntheticCount).toBe(3)
   })
 
+  scenario("keeps partial text once when the stream rejects an invalid tool call", function* (s) {
+    const error = { code: "invalid_tool_call", message: "Empty replacement blocked" }
+    const failure = yield* httpFailure({
+      baseURL: "https://example.test/v1",
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: `data: ${JSON.stringify({ error })}\n\n`,
+    })
+    expect(failure.isRetryable).toBe(false)
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        failure,
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Checking" }),
+      ),
+    )
+
+    expect(yield* s.runPrompt("Check the file").pipe(Effect.flip)).toBe(failure)
+    expect(s.requests).toHaveLength(1)
+    expect(s.executions).toEqual([])
+    expect(yield* recordedEventTypes(sessionID)).not.toContain("session.retry.scheduled.1")
+    const context = yield* s.context
+    expect(context).toMatchObject([
+      Expected.user("Check the file"),
+      Expected.assistant({ finish: "error", error: { type: "provider.invalid-request", message: error.message } }, [
+        Expected.text("Checking"),
+      ]),
+    ])
+    yield* replaySessionProjection(sessionID)
+    expect(yield* s.context).toMatchObject(context)
+  })
+
   scenario("retries an incomplete stream cleanly from the prompt when no tool ran", function* (s) {
     const failure = incompleteStream()
     yield* s.admit("Continue partial output")
