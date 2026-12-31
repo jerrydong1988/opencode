@@ -285,6 +285,40 @@
     "expected": { "reason": "Provider", "problem": "internal", "retryable": true }
   },
   {
+    "name": "502 invalid_tool_call is a terminal rejection",
+    "status": 502,
+    "body": "{\"error\":{\"message\":\"Empty replacement blocked.\",\"code\":\"invalid_tool_call\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "invalid_tool_call" }
+  },
+  {
+    "name": "stream invalid_tool_call after text is a terminal rejection",
+    "body": "{\"error\":{\"message\":\"Empty replacement blocked.\",\"code\":\"invalid_tool_call\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "invalid_tool_call" }
+  },
+  {
+    "name": "502 invalid_tool_call overrides a blanket gateway retry hint",
+    "status": 502,
+    "headers": { "x-should-retry": "true" },
+    "body": "{\"error\":{\"message\":\"Tool refused.\",\"code\":\"invalid_tool_call\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "invalid_tool_call" }
+  },
+  {
+    "name": "502 mentioning invalid_tool_call in text remains retryable",
+    "status": 502,
+    "body": "{\"error\":{\"message\":\"Failed to deliver invalid_tool_call.\",\"code\":\"bad_gateway\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true, "code": "bad_gateway" }
+  },
+  {
+    "name": "stream error with similar code remains retryable",
+    "body": "{\"error\":{\"message\":\"Gateway disconnected.\",\"code\":\"invalid_tool_call_timeout\"}}",
+    "expected": { "reason": "Provider", "problem": "unknown", "retryable": true, "code": "invalid_tool_call_timeout" }
+  },
+  {
+    "name": "stream invalid_tool_call with a rate limit phrase is terminal",
+    "body": "{\"error\":{\"message\":\"Invalid arguments for rate limit checker.\",\"code\":\"invalid_tool_call\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "invalid_tool_call" }
+  },
+  {
     "name": "502 bad gateway",
     "status": 502,
     "body": "Bad Gateway",

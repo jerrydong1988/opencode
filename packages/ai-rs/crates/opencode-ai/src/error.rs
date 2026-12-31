@@ -442,6 +442,9 @@ impl AiError {
     pub fn is_retryable(&self) -> bool {
         let http = self.0.http.as_ref();
         match &self.0.reason {
+            AiErrorReason::InvalidRequest { .. } if self.code() == Some("invalid_tool_call") => {
+                false
+            }
             AiErrorReason::QuotaExceeded { .. } => {
                 if self
                     .0

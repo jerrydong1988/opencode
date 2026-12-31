@@ -195,6 +195,44 @@ describe("Effect operations", () => {
     expect(attempts).toBe(2)
   })
 
+  test.each(["http", "stream"])("invalid_tool_call stops retries on %s errors", async (source) => {
+    const failure = { error: { code: "invalid_tool_call", message: "Empty replacement blocked" } }
+    let attempts = 0
+    const seen: string[] = []
+    const error = await runClock(
+      withHttp(
+        (input) => {
+          attempts++
+          if (source === "http") return Effect.succeed(json(input, failure, { status: 502 }))
+          return Effect.succeed(
+            input.respond(sse(deltaChunk({ content: "Checking" }), failure), {
+              headers: { "content-type": "text/event-stream" },
+            }),
+          )
+        },
+        settle(
+          ai.stream({ model: chatModel, prompt: "hi" }).pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                if (event.type === "text-delta") seen.push(event.text)
+              }),
+            ),
+            Stream.runDrain,
+            Effect.flip,
+          ),
+          60,
+        ),
+      ),
+    )
+    expect(attempts).toBe(1)
+    expect(seen).toEqual(source === "http" ? [] : ["Checking"])
+    expect(error).toMatchObject({
+      message: failure.error.message,
+      reason: { _tag: "InvalidRequest", code: failure.error.code },
+    })
+    expect(error.isRetryable).toBe(false)
+  })
+
   test("ai.stream retries before first emitted event and stops retrying after", async () => {
     let beforeAttempts = 0
     const events = await runClock(

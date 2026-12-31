@@ -302,6 +302,8 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     cause: input.cause,
     code: reportedCode(input.rawBody, input.http),
   }
+  // A rejected tool call cannot succeed by replaying the same request, even on a 502.
+  if (details.code === "invalid_tool_call") return new AIError.InvalidRequest(details)
   const body = input.rawBody ?? ""
   const codes = [
     ...providerCodes(input.data),
