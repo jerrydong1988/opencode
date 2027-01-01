@@ -32,7 +32,7 @@ jobs:
           if ((git rev-parse HEAD) -ne '0bca64a044e2313bc4120aabb9b7eef995dcee1c') { throw 'source changed' }
           rustup toolchain install
           if ($LASTEXITCODE) { throw 'toolchain' }
-          cargo build --locked --profile dev-fast -p opencode-desktop --bin opencode-desktop --no-default-features --features knobs,embed-plugins
+          cargo build --locked --profile dev-fast -p opencode-desktop --bin opencode-desktop --no-default-features --features knobs,embed-plugins,office
           if ($LASTEXITCODE) { throw 'build failed' }
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/desktop" | Out-Null
           Copy-Item -LiteralPath target/dev-fast/opencode-desktop.exe -Destination "$env:RUNNER_TEMP/desktop/opencode-desktop.exe"
