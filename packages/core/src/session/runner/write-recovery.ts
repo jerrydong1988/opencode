@@ -11,7 +11,7 @@ import type { SessionSchema } from "../schema.js"
 export const protects = (name: string) => name === "edit" || name === "write" || name === "patch"
 
 export const uncertain = (name: string) => ({
-  type: "tool.interrupted" as const,
+  type: "tool.write-unconfirmed" as const,
   message: `The server stopped during "${name}". The file may already have changed. Check it before starting a new request.`,
 })
 

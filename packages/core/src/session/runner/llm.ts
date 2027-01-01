@@ -91,12 +91,11 @@ const layer = Layer.effect(
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     // Completes an assistant whose step never published a terminal, so its row cannot stay open.
-    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
-      bus.publish(SessionEvent.Step.Failed, {
-        sessionID,
-        assistantMessageID,
-        error: { type: "aborted", message: "Step interrupted" },
-      })
+    const settleAssistant = (
+      sessionID: SessionSchema.ID,
+      assistantMessageID: SessionMessage.ID,
+      error: SessionMessage.Assistant["error"] = { type: "aborted", message: "Step interrupted" },
+    ) => bus.publish(SessionEvent.Step.Failed, { sessionID, assistantMessageID, error })
 
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
@@ -644,7 +643,7 @@ const layer = Layer.effect(
             id: tool.id,
             error:
               !tool.executed && tool.state.status === "running" && WriteRecovery.protects(tool.name)
-                ? WriteRecovery.uncertain(tool.name)
+                ? { type: "tool.interrupted", message: WriteRecovery.uncertain(tool.name).message }
                 : {
                     type: "aborted",
                     message: `Tool execution interrupted: ${tool.name}${childID ? ` (sessionID: ${childID})` : ""}`,
@@ -653,7 +652,7 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
-        yield* settleAssistant(sessionID, message.id)
+        yield* settleAssistant(sessionID, message.id, WriteRecovery.unresolved([message]))
       }
     })
 

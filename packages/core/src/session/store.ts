@@ -455,7 +455,8 @@ const layer = Layer.effect(
             resume_attempts: sql`${SessionTable.resume_attempts} + 1`,
             time_updated: sql`${SessionTable.time_updated}`,
           })
-          .where(eq(SessionTable.id, sessionID))
+          // A different process may have settled the claim since the startup sweep listed it.
+          .where(and(eq(SessionTable.id, sessionID), isNotNull(SessionTable.time_suspended)))
           .returning({ attempts: SessionTable.resume_attempts })
           .get()
           .pipe(Effect.orDie)

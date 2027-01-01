@@ -184,6 +184,20 @@ describe("SessionStore", () => {
     }),
   )
 
+  it.effect("does not revive a released execution from another recovery sweep", () =>
+    Effect.gen(function* () {
+      const id = Session.ID.make("ses_recovery_race")
+      yield* seedSessions([{ id, updated: 100 }])
+      const store = yield* SessionStore.Service
+      yield* store.claim(id)
+      expect(yield* store.countResume(id)).toBe(1)
+      yield* store.release(id)
+      expect(yield* store.countResume(id)).toBeUndefined()
+      yield* store.claim(id)
+      expect(yield* store.countResume(id)).toBe(1)
+    }),
+  )
+
   it.effect("lists by updated time and ID with exclusive two-item pages in either direction", () =>
     Effect.gen(function* () {
       yield* seedSessions([

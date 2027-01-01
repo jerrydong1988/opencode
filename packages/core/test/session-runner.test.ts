@@ -5906,6 +5906,7 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests).toHaveLength(0)
       const messages = yield* s.messages
       expect(messages.find((message) => message.type === "assistant")).toMatchObject({
+        error: { type: "tool.write-unconfirmed", message: expect.stringContaining("file may already have changed") },
         content: [{ type: "tool", state: { status: "error", error: { type: "tool.interrupted" } } }],
       })
       yield* replaySessionProjection(sessionID)
