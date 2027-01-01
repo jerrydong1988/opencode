@@ -7,9 +7,9 @@ permissions:
 env:
   CI: "true"
   HUSKY: "0"
-  OPENCODE_VERSION: 2.7.0-durable.288f810de7
+  OPENCODE_VERSION: 2.7.0-durable.7e029adc7b
   OPENCODE_CHANNEL: retry
-  OPENCODE_RUNE_VERSION: 2.7.0-durable.288f810de7
+  OPENCODE_RUNE_VERSION: 2.7.0-durable.7e029adc7b
   OPENCODE_RUNE_BUILD_CHANNEL: local
   OPENCODE_RUNE_EMBED_PLUGINS: "1"
   OPENCODE_RUNE_TRACK_GIT_HEAD: "1"
@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 288f810de77af1dd84281c3a406923d5e22001d5
+          ref: 7e029adc7b37ef91d2f2920444ab1b10748827f7
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
         with:
@@ -32,7 +32,7 @@ jobs:
         working-directory: packages/cli
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD) -ne '288f810de77af1dd84281c3a406923d5e22001d5') { throw 'source changed' }
+          if ((git rev-parse HEAD) -ne '7e029adc7b37ef91d2f2920444ab1b10748827f7') { throw 'source changed' }
           bun run script/build.ts --single --skip-web-ui --skip-install
           if ($LASTEXITCODE) { throw 'CLI build failed' }
           $cli = @(Get-ChildItem -LiteralPath dist -Recurse -File -Filter opencode.exe)
@@ -61,9 +61,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 288f810de77af1dd84281c3a406923d5e22001d5
+          ref: 7e029adc7b37ef91d2f2920444ab1b10748827f7
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD)" = "288f810de77af1dd84281c3a406923d5e22001d5"
+      - run: test "$(git rev-parse HEAD)" = "7e029adc7b37ef91d2f2920444ab1b10748827f7"
       - uses: ./.github/actions/setup-bun
         with:
           cache: "false"
@@ -80,14 +80,14 @@ jobs:
         run: |
           git config --global user.name "CI"
           git config --global user.email "ci@example.invalid"
-          bun run script/test.ts test/session-runner.test.ts test/session-runner-tool-events.test.ts test/session-runner-message.test.ts test/session-runner-retry.test.ts test/session-runner-recorded.test.ts test/session-error.test.ts test/session-projector.test.ts test/session-history.test.ts test/session-execution.test.ts test/session-decline-restart.test.ts test/durable-tool-restart.test.ts test/shell-restart.test.ts test/file-mutation.test.ts test/file-write.test.ts test/tool-edit.test.ts test/tool-write.test.ts test/tool-patch.test.ts test/tool-patch-target-environment.test.ts
+          bun run script/test.ts test/session-runner.test.ts test/session-runner-tool-events.test.ts test/session-runner-message.test.ts test/session-runner-retry.test.ts test/session-runner-recorded.test.ts test/session-error.test.ts test/session-projector.test.ts test/session-history.test.ts test/session-store.test.ts test/session-execution.test.ts test/session-decline-restart.test.ts test/durable-tool-restart.test.ts test/shell-restart.test.ts test/file-mutation.test.ts test/file-write.test.ts test/tool-edit.test.ts test/tool-write.test.ts test/tool-patch.test.ts test/tool-patch-target-environment.test.ts
   quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 288f810de77af1dd84281c3a406923d5e22001d5
+          ref: 7e029adc7b37ef91d2f2920444ab1b10748827f7
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
         with:
