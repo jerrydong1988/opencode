@@ -5863,6 +5863,216 @@ describe("SessionRunnerLLM", () => {
     yield* s.session.wait(sessionID)
   })
 
+  const recoveredWrite = Effect.fnUntraced(function* (
+    s: Scenario,
+    phase: "input" | "running" | "completed",
+    name = "edit",
+  ) {
+    yield* s.admit("Apply one change")
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    const assistantMessageID = SessionMessage.ID.create()
+    const call = { sessionID, assistantMessageID, id: "original" }
+    const input = { path: "note.txt", oldString: "Hello", newString: "Hello!" }
+    yield* s.bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID,
+      agent: Agent.ID.make("build"),
+      model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+      started: 0,
+    })
+    yield* s.bus.publish(SessionEvent.Tool.Input.Started, { ...call, name })
+    yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { ...call, text: JSON.stringify(input) })
+    if (phase !== "input") yield* s.bus.publish(SessionEvent.Tool.Called, { ...call, input, executed: false })
+    if (phase === "completed")
+      yield* s.bus.publish(SessionEvent.Tool.Success, {
+        ...call,
+        content: [{ type: "text", text: "Edited note.txt once" }],
+        executed: false,
+      })
+    yield* s.bus.publish(SessionEvent.Synthetic, {
+      sessionID,
+      text: "Continue without repeating work",
+      metadata: { notice: "restart" },
+    })
+    return { input, call }
+  })
+
+  for (const name of ["edit", "write", "patch"]) {
+    scenario(`stops restart recovery when a dispatched ${name} has no confirmed outcome`, function* (s) {
+      yield* recoveredWrite(s, "running", name)
+      yield* s.llm.push(TestLLM.text("Unexpected continuation", "unexpected"))
+      const result = yield* s.resume.pipe(Effect.exit)
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(s.requests).toHaveLength(0)
+      const messages = yield* s.messages
+      expect(messages.find((message) => message.type === "assistant")).toMatchObject({
+        content: [{ type: "tool", state: { status: "error", error: { type: "tool.interrupted" } } }],
+      })
+      yield* replaySessionProjection(sessionID)
+      expect(yield* s.messages).toEqual(messages)
+    })
+  }
+
+  scenario("keeps a committed write result on restart and refuses a new ID for the same edit", function* (s) {
+    const { call } = yield* recoveredWrite(s, "completed")
+    yield* s.llm.push(
+      TestLLM.toolCall("changed-id", "edit", {
+        newString: "Hello!",
+        oldString: "Hello",
+        path: "./note.txt",
+        replaceAll: false,
+      }),
+      TestLLM.text("Unexpected continuation", "unexpected"),
+    )
+    const result = yield* s.resume.pipe(Effect.exit)
+    expect(Exit.isFailure(result)).toBe(true)
+    expect(s.requests).toHaveLength(1)
+    expect(JSON.stringify(s.requests[0].messages)).toContain("Edited note.txt once")
+    const events = yield* recordedEventTypes(sessionID)
+    expect(events.filter((type) => type === "session.tool.called.1")).toHaveLength(1)
+    const messages = yield* s.messages
+    expect(messages.find((message) => message.id === call.assistantMessageID)).toMatchObject({
+      content: [{ state: { status: "completed", content: [{ text: "Edited note.txt once" }] } }],
+    })
+    expect(messages.find((message) => message.type === "assistant")).toMatchObject({
+      error: { type: "provider.invalid-request", message: expect.stringContaining("already completed") },
+      content: [{ id: "changed-id", state: { status: "error" } }],
+    })
+    yield* replaySessionProjection(sessionID)
+    expect(yield* s.messages).toEqual(messages)
+  })
+
+  scenario("allows continuation on restart when only the write input had streamed", function* (s) {
+    yield* recoveredWrite(s, "input")
+    yield* s.llm.push(TestLLM.text("Ready", "ready"))
+    yield* s.resume
+    expect(s.requests).toHaveLength(1)
+  })
+
+  scenario("keeps a stored result available when recovery only needs to confirm it", function* (s) {
+    yield* recoveredWrite(s, "completed")
+    yield* s.llm.push(TestLLM.text("Confirmed once", "confirmed"))
+    yield* s.resume
+    expect(s.requests).toHaveLength(1)
+    expect(JSON.stringify(s.requests[0].messages)).toContain("Edited note.txt once")
+    expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.called.1")).toHaveLength(1)
+  })
+
+  scenario("records a late success for an interrupted file write only once", function* (s) {
+    const { call } = yield* recoveredWrite(s, "running")
+    expect(Exit.isFailure(yield* s.resume.pipe(Effect.exit))).toBe(true)
+    for (const text of ["original receipt", "duplicate terminal"]) {
+      yield* s.bus.publish(SessionEvent.Tool.Success, {
+        ...call,
+        executed: false,
+        content: [{ type: "text", text }],
+      })
+    }
+    const messages = yield* s.messages
+    expect(messages.find((message) => message.id === call.assistantMessageID)).toMatchObject({
+      content: [{ state: { status: "completed", content: [{ text: "original receipt" }] } }],
+    })
+    yield* replaySessionProjection(sessionID)
+    expect(yield* s.messages).toEqual(messages)
+  })
+
+  scenario("keeps the unresolved write barrier across repeated recovery until a fresh prompt", function* (s) {
+    yield* recoveredWrite(s, "running")
+    expect(Exit.isFailure(yield* s.resume.pipe(Effect.exit))).toBe(true)
+    yield* s.bus.publish(SessionEvent.Synthetic, {
+      sessionID,
+      text: "Continuing after restart",
+      metadata: { notice: "restart" },
+    })
+    expect(Exit.isFailure(yield* s.resume.pipe(Effect.exit))).toBe(true)
+    expect(s.requests).toHaveLength(0)
+    yield* s.llm.push(TestLLM.text("Checked", "checked"))
+    yield* s.runPrompt("I checked the file, continue")
+    expect(s.requests).toHaveLength(1)
+  })
+
+  scenario("does not reuse a completed write claim for a new user prompt", function* (s) {
+    const { input } = yield* recoveredWrite(s, "completed")
+    yield* s.llm.push(TestLLM.text("Recovered", "recovered"))
+    yield* s.resume
+    yield* s.llm.push(TestLLM.toolCall("new-prompt", "edit", input), TestLLM.text("Done", "done"))
+    yield* s.runPrompt("Apply this operation again")
+    expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.called.1")).toHaveLength(2)
+  })
+
+  scenario("allows a file edit with new arguments after confirmed recovery", function* (s) {
+    const { input } = yield* recoveredWrite(s, "completed")
+    yield* s.llm.push(
+      TestLLM.toolCall("different", "edit", { ...input, newString: "Welcome" }),
+      TestLLM.text("Different operation", "different"),
+    )
+    yield* s.resume
+    expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.called.1")).toHaveLength(2)
+  })
+
+  scenario("blocks identical writes in one provider response before the second dispatch", function* (s) {
+    const registry = yield* Tool.Service
+    const writes: string[] = []
+    yield* transformTools(
+      registry,
+      {
+        write: {
+          name: "write",
+          description: "Record attempted writes",
+          input: Schema.Struct({ path: Schema.String, content: Schema.String }),
+          output: Schema.Struct({}),
+          execute: ({ content }) =>
+            Effect.sync(() => {
+              writes.push(content)
+              return { output: {}, content }
+            }),
+        },
+      },
+      { codemode: false },
+    )
+    const input = { path: "note.txt", content: "Hello" }
+    yield* s.llm.push(
+      [
+        StreamEvent.toolCall({ id: "first-write", name: "write", input }),
+        StreamEvent.toolCall({ id: "second-write", name: "write", input: { content: "Hello", path: "note.txt" } }),
+        StreamEvent.finish({ reason: "tool-calls" }),
+      ],
+      TestLLM.text("Unexpected continuation", "unexpected"),
+    )
+    const result = yield* s.runPrompt("Write once").pipe(Effect.exit)
+    expect(writes).toEqual(["Hello"])
+    expect(Exit.isFailure(result)).toBe(true)
+    expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.called.1")).toHaveLength(1)
+  })
+
+  scenario("recognizes a completed file edit stored in the legacy inline layout", function* (s) {
+    const { call, input } = yield* recoveredWrite(s, "completed")
+    // Simulate an existing database written with part_rows off.
+    const part = yield* s.db
+      .select()
+      .from(SessionPartTable)
+      .where(eq(SessionPartTable.message_id, call.assistantMessageID))
+      .get()
+      .pipe(Effect.orDie)
+    expect(part).toBeDefined()
+    yield* s.db
+      .update(SessionMessageTable)
+      .set({ data: sql`json_set(${SessionMessageTable.data}, '$.content', json(${JSON.stringify([part?.data])}))` })
+      .where(eq(SessionMessageTable.id, call.assistantMessageID))
+      .run()
+      .pipe(Effect.orDie)
+    yield* s.db
+      .delete(SessionPartTable)
+      .where(eq(SessionPartTable.message_id, call.assistantMessageID))
+      .run()
+      .pipe(Effect.orDie)
+    yield* s.llm.push(TestLLM.toolCall("replay", "edit", input), TestLLM.text("Unexpected continuation", "unexpected"))
+    const result = yield* s.resume.pipe(Effect.exit)
+    expect(Exit.isFailure(result)).toBe(true)
+    expect(JSON.stringify(s.requests[0].messages)).toContain("Edited note.txt once")
+    expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.called.1")).toHaveLength(1)
+  })
+
   scenario("durably fails local tools left running by a prior process before continuing", function* (s) {
     yield* s.admit("Recover interrupted tool")
     yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")

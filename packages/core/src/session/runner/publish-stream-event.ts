@@ -1,4 +1,4 @@
-import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@opencode/ai/effect"
+import { type AIError, type StreamEvent, type NativeMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Credential } from "@opencode/schema/credential"
@@ -17,11 +17,14 @@ import { Money } from "@opencode/schema/money"
 import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
+import type { Database } from "../../database/database.js"
+import { WriteRecovery } from "./write-recovery.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { jsonMetadata, stringify } from "../../tool/runtime.js"
 
 type Input = {
+  readonly db?: Database.Interface["db"]
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
@@ -529,16 +532,26 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         if (tool.name !== event.name)
           return yield* Effect.die(new Error(`Tool call name changed for ${event.id}: ${tool.name} -> ${event.name}`))
         if (tool.called) return yield* Effect.die(new Error(`Duplicate tool call: ${event.id}`))
-        tool.called = true
         tool.providerExecuted = event.providerExecuted === true
-        yield* bus.publish(SessionEvent.Tool.Called, {
-          sessionID: input.sessionID,
-          assistantMessageID,
-          id: event.id,
-          input: asRecord(event.input),
-          executed: tool.providerExecuted,
-          native: native(event.native),
-        })
+        const args = asRecord(event.input)
+        const db = input.db
+        const guarded = !tool.providerExecuted && WriteRecovery.protects(event.name)
+        if (guarded && !db) return yield* Effect.die(new Error("Missing database for file operation"))
+        yield* bus.publish(
+          SessionEvent.Tool.Called,
+          {
+            sessionID: input.sessionID,
+            assistantMessageID,
+            id: event.id,
+            input: args,
+            executed: tool.providerExecuted,
+            native: native(event.native),
+          },
+          guarded && db
+            ? { commit: () => WriteRecovery.claim(db, input.sessionID, assistantMessageID, event.id, event.name, args) }
+            : undefined,
+        )
+        tool.called = true
         return
       }
       case "tool-result": {
@@ -639,7 +652,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   })
 
   return {
-    publish: (event: StreamEvent): Effect.Effect<void> => publish(event),
+    publish: (event: StreamEvent): Effect.Effect<void, AIError> => publish(event),
     progress,
     toolExecution,
     flush,

@@ -2,6 +2,7 @@ import { castDraft, produce, type WritableDraft } from "immer"
 import { absurd, DateTime, Effect, Schema } from "effect"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
+import { WriteRecovery } from "./runner/write-recovery.js"
 
 export interface Adapter {
   readonly getAgent: () => Effect.Effect<SessionMessage.AgentSelected["agent"] | undefined>
@@ -367,7 +368,20 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
         event.data.assistantMessageID,
         { type: "tool", callID: event.data.id },
         (match) => {
-          if (match.state.status !== "running") return
+          // A second process can recover while the original writer is still finishing.
+          // Its first confirmed result supersedes only a provisional interruption for this exact call.
+          if (
+            match.state.status !== "running" &&
+            !(
+              match.state.status === "error" &&
+              match.state.error.type === "tool.interrupted" &&
+              match.time.ran !== undefined &&
+              !match.executed &&
+              !event.data.executed &&
+              WriteRecovery.protects(match.name)
+            )
+          )
+            return
           match.executed = event.data.executed || match.executed === true
           if (event.data.native) match.native = { ...match.native, ...event.data.native }
           match.time.completed = created

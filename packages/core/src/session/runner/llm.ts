@@ -38,6 +38,7 @@ import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
+import { WriteRecovery } from "./write-recovery.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
@@ -317,6 +318,8 @@ const layer = Layer.effect(
       stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
+      const uncertain = WriteRecovery.unresolved(first.messages)
+      if (uncertain) return yield* new StepFailedError({ error: uncertain })
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
@@ -639,10 +642,13 @@ const layer = Layer.effect(
             sessionID,
             assistantMessageID: message.id,
             id: tool.id,
-            error: {
-              type: "aborted",
-              message: `Tool execution interrupted: ${tool.name}${childID ? ` (sessionID: ${childID})` : ""}`,
-            },
+            error:
+              !tool.executed && tool.state.status === "running" && WriteRecovery.protects(tool.name)
+                ? WriteRecovery.uncertain(tool.name)
+                : {
+                    type: "aborted",
+                    message: `Tool execution interrupted: ${tool.name}${childID ? ` (sessionID: ${childID})` : ""}`,
+                  },
             ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
             executed: tool.executed === true,
           })
