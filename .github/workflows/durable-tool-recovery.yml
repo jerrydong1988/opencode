@@ -1,0 +1,97 @@
+name: Durable write recovery
+on:
+  push:
+    branches: [durable-lab]
+permissions:
+  contents: read
+env:
+  CI: "true"
+  HUSKY: "0"
+  OPENCODE_VERSION: 2.7.0-durable.288f810de7
+  OPENCODE_CHANNEL: retry
+  OPENCODE_RUNE_VERSION: 2.7.0-durable.288f810de7
+  OPENCODE_RUNE_BUILD_CHANNEL: local
+  OPENCODE_RUNE_EMBED_PLUGINS: "1"
+  OPENCODE_RUNE_TRACK_GIT_HEAD: "1"
+  OPENCODE_RUNE_WINDOW_TITLE: OpenCode Recovery Lab
+  OPENCODE_RUNE_BUNDLE_ID: org.opencode.stream-recovery
+  CARGO_INCREMENTAL: "0"
+jobs:
+  cli:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 288f810de77af1dd84281c3a406923d5e22001d5
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - name: Build a standalone local inference sidecar
+        working-directory: packages/cli
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '288f810de77af1dd84281c3a406923d5e22001d5') { throw 'source changed' }
+          bun run script/build.ts --single --skip-web-ui --skip-install
+          if ($LASTEXITCODE) { throw 'CLI build failed' }
+          $cli = @(Get-ChildItem -LiteralPath dist -Recurse -File -Filter opencode.exe)
+          if ($cli.Count -ne 1) { throw 'No unique sidecar' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/cli" | Out-Null
+          Copy-Item -LiteralPath $cli[0].FullName -Destination "$env:RUNNER_TEMP/cli/opencode-cli-dev.exe"
+          Get-FileHash "$env:RUNNER_TEMP/cli/opencode-cli-dev.exe" | Format-List Hash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retry-lab-cli
+          path: ${{ runner.temp }}/cli/opencode-cli-dev.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  sdk:
+    name: AI and session tests (${{ matrix.host }})
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 288f810de77af1dd84281c3a406923d5e22001d5
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "288f810de77af1dd84281c3a406923d5e22001d5"
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - name: AI tests including provider and retry conformance
+        working-directory: packages/ai
+        run: |
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            export PATH="/usr/bin:$PATH"
+            export ComSpec="$(cygpath -w /usr/bin/bash.exe)"
+          fi
+          bun run test
+      - name: Session retry and history regression
+        working-directory: packages/core
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          bun run script/test.ts test/session-runner.test.ts test/session-runner-tool-events.test.ts test/session-runner-message.test.ts test/session-runner-retry.test.ts test/session-runner-recorded.test.ts test/session-error.test.ts test/session-projector.test.ts test/session-history.test.ts test/session-execution.test.ts test/session-decline-restart.test.ts test/durable-tool-restart.test.ts test/shell-restart.test.ts test/file-mutation.test.ts test/file-write.test.ts test/tool-edit.test.ts test/tool-write.test.ts test/tool-patch.test.ts test/tool-patch-target-environment.test.ts
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 288f810de77af1dd84281c3a406923d5e22001d5
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+      - run: bun run lint
+      - run: bun run --cwd packages/ai typecheck:tsc
+      - run: bun run --cwd packages/core typecheck:tsc
